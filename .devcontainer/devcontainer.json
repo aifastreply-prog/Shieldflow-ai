@@ -1,0 +1,10 @@
+{
+  "name": "ShieldFlow AI",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "postCreateCommand": "pip install -r requirements.txt",
+  "forwardPorts": [8501, 8000],
+  "portsAttributes": {
+    "8501": {"label": "ShieldFlow dashboard", "onAutoForward": "openBrowser"},
+    "8000": {"label": "ShieldFlow API"}
+  }
+}

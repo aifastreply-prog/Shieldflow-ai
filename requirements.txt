@@ -1,0 +1,12 @@
+# ShieldFlow AI - Phase 1. Small, free, works on Replit / Codespaces / Colab.
+streamlit>=1.50,<2
+fastapi>=0.110,<1
+uvicorn>=0.29
+requests>=2.31,<3
+bcrypt>=4.1,<6
+dnspython>=2.6,<3
+python-dotenv>=1.0
+pandas>=2.1
+# testing
+pytest>=8
+httpx>=0.27

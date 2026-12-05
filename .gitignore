@@ -1,0 +1,26 @@
+# secrets and local data - never commit
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+secret_key.txt
+.streamlit/secrets.toml
+*.pem
+*.key
+credentials.json
+# local uploads and source archives
+uploads/
+*.zip
+# python
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

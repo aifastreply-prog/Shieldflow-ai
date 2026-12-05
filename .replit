@@ -1,0 +1,14 @@
+# Replit configuration for ShieldFlow AI (Phase 1)
+modules = ["python-3.12"]
+run = "pip install -q -r requirements.txt && streamlit run app.py --server.port 8501 --server.address 0.0.0.0 --server.headless true"
+
+[nix]
+channel = "stable-24_05"
+
+[[ports]]
+localPort = 8501
+externalPort = 80
+
+[deployment]
+run = ["sh", "-c", "streamlit run app.py --server.port 8501 --server.address 0.0.0.0 --server.headless true"]
+build = ["sh", "-c", "pip install -r requirements.txt"]
