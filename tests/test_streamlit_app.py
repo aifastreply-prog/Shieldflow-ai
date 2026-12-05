@@ -35,9 +35,11 @@ def test_admin_can_open_every_page_and_modules():
         at = at.run()
         assert not at.exception, name
         sel = at.sidebar.selectbox[0]
-    sel.set_value("Incident Management")
+    sel.set_value("Incident Management")   # Phase 5: now a working module
     at = at.run()
-    assert any("Coming soon" in i.value for i in at.info)
+    assert not at.exception
+    assert any("Incident Management" in m.value for m in at.markdown)
+    assert not any("Coming soon (planned" in i.value for i in at.info)
 
 
 def test_wrong_password_shows_error():

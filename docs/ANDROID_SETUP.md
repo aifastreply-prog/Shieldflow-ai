@@ -1,4 +1,4 @@
-# ShieldFlow AI — Android Setup Guide (Phase 4)
+# ShieldFlow AI — Android Setup Guide (Phase 5, v0.5.0)
 
 Everything here works from **Chrome on an Android phone**. No computer needed.
 
@@ -66,7 +66,7 @@ easier to use that way. Turn the phone sideways for more room.
     **Code → Codespaces → ⋯ → Stop codespace**. Your files are kept. Next time: open it, then
     run step 9 again.
 
-### Already ran an earlier phase? Update to Phase 4
+### Already ran an earlier phase? Update to Phase 5
 
 Open your codespace, upload the new `shieldflow-ai.zip` (step 6), then in the terminal:
 ```bash
@@ -79,7 +79,9 @@ streamlit run app.py
 Your `.env` file and your data (`data/` folder) are kept. The database is upgraded automatically
 (Phase 3 adds tables for agent runs, chat history and threat matches; Phase 4 adds subscriptions
 history, invoices, expenses and reset codes — existing customers start a 14-day free trial of the plan
-they had picked). Then commit and push again
+they had picked; Phase 5 adds compliance, cloud, incident, report, schedule and outbox tables). Phase 5 needs one
+new package, **fpdf2** (for PDF reports) — `pip install -r requirements.txt` installs it (pure Python, no extra
+system packages). Then commit and push again
 (step 10). AI is optional — the app works without a key (see "Part H").
 
 ## Part C — Run it on Replit (alternative)
@@ -105,9 +107,8 @@ tested on Linux with Python 3.12 and 3.13. If Replit asks which command to run, 
    You land on the **Business Dashboard** (all amounts in CAD).
 2. **Change the admin password now:** sidebar → **🔑 My Account**. Then update
    `ADMIN_PASSWORD` in `.env`/Secrets to the new one.
-3. **See the 10 modules:** sidebar → **🧩 All 10 Modules**. Six are "Working" (Website Security
-   Monitoring, AI Cybersecurity Chatbot, Threat Intelligence, Vulnerability Management, Email
-   Security, Risk Management); the other 4 say **Coming soon** — they are not faked.
+3. **See the 10 modules:** sidebar → **🧩 All 10 Modules**. Since Phase 5 all 10 say "Working". Parts that
+   are still not built are named inside the description (e.g. *connecting cloud accounts by API: coming soon*).
    You can also open any module from **Open a module** in the sidebar.
 4. **Create a customer account:** **Log out** → **Create account** tab → fill in name, email,
    password, choose a plan (no payment is taken) → tick the acceptable-use box → **Create
@@ -126,7 +127,7 @@ tested on Linux with Python 3.12 and 3.13. If Replit asks which command to run, 
    and how to fix it. Scanning the same site again within 5 minutes is blocked (cool-down).
 8. **Approve an item:** **✅ Approvals** → read the request → **Approve** or **Reject / accept
    risk**. Approving only records your decision; ShieldFlow never changes a website itself.
-9. **Download the report:** in the scan view or **📄 Reports** → **Download** → an HTML file
+9. **Download the report:** in the scan view or **📈 Reports & Analytics → Scan reports** → **Download** → an HTML file
    opens in Chrome (share it or "Print → Save as PDF").
 10. **Check the agents:** **🤖 AI Agents** shows the seven agents, their status and permitted
     actions, pending approvals, and each run's stage timeline
@@ -166,8 +167,8 @@ tested on Linux with Python 3.12 and 3.13. If Replit asks which command to run, 
     "Turn on weekly re-scans". Approve the weekly one and the schedule is switched on (that's the
     only thing it changes). Approved follow-ups appear in **📝 Tasks & Drafts**. Admins can press
     **Draft renewal / trial-ending reminders** (Phase 4: built from real renewal dates, with price and
-    tax): drafts wait for approval and are **never sent** by ShieldFlow — copy them into your own email
-    if you want to send them.
+    tax): drafts wait for approval. Phase 5: approving one puts it in the **outbox** as *SIMULATED — not
+    sent* (unless you switch real sending on, see Part K). You can still copy it into your own email.
 22. **Billing (Phase 4, no Stripe key needed):** as the customer, open **💳 Billing & Plan**. The blue
     box says **"Simulated payment (no Stripe key)"**. You see your plan, trial end date and your
     limits vs. usage. Choose a plan, tick "I understand this is a SIMULATED payment", tap **Pay with
@@ -187,6 +188,29 @@ tested on Linux with Python 3.12 and 3.13. If Replit asks which command to run, 
     **Reset password with a code** tab on the login page), request a plan change (incl. Enterprise
     with your agreed price) → approve it in **✅ Approvals**, pause/resume. Approve or reject refund
     and deletion requests in **✅ Approvals**.
+27. **Compliance (Phase 5):** sidebar → **📋 Compliance** → choose **SOC 2** or **ISO 27001**. Open a control
+    (e.g. *CC6.1 Strong access control (MFA)*): you see what good looks like and **automatic supporting
+    evidence** from your scans, email checks, vulnerabilities, risks, incidents and cloud answers (🟢/🟡/🔴/⚪).
+    Choose a status, add the owner and an evidence note (where the proof is kept) → **Save**. The **Readiness %**
+    updates. **⬇️ Download checklist (CSV)** for your files. This is a **self-assessment to help you prepare —
+    not a certification or an audit** (the page says so).
+28. **Cloud Security (Phase 5):** **☁️ Cloud Security → Posture questionnaire** → answer the 14 questions
+    (Yes / No / Not sure / N/A) → **Save answers** → score + a list of fixes, most serious first. Never type
+    keys or passwords — the app refuses them. **Public storage check** (optional): paste the https address of a
+    storage bucket **you own** (S3, Google Cloud Storage, Azure Blob, DigitalOcean Spaces, Cloudflare R2) → tick
+    the ownership box → **Check storage URL**. ShieldFlow makes one anonymous request and tells you if anyone
+    can list your files. **Cloud accounts** tab: connecting AWS/GCP/Azure by API is **coming soon**.
+29. **Incidents (Phase 5):** **🚨 Incidents → ➕ New incident** → title, severity, playbook, who it's assigned
+    to → **Create incident**. Open it to see the guidance-only playbook steps and the **timeline**; change the
+    status (open → investigating → contained → resolved → closed) and add notes → **Update**. When a scan finds
+    a **critical** problem (e.g. an expired certificate), an *incident suggestion* waits in **✅ Approvals** —
+    the incident is only opened if you approve.
+30. **Reports & Analytics (Phase 5):** **📈 Reports & Analytics**. *Trends*: monthly/weekly average score,
+    issues found/fixed, score history per site (admin: per-customer scores). *Download PDF / CSV*: pick
+    **Executive** (plain language) or **Technical** (every issue + fix) → **Prepare PDF report** → **Download**
+    (opens in your phone's PDF viewer); CSV files open in Google Sheets. *Schedules*: create a weekly/monthly
+    report (Starter: monthly only; customers can only send to their own email) → **Run now** to try it →
+    approve the delivery in **✅ Approvals** → *Outbox* shows it as **SIMULATED (not sent)**.
 
 ## Part E — Run the automated tests
 
@@ -194,14 +218,17 @@ In the Codespaces terminal (or Replit Shell):
 ```bash
 python -m pytest -q
 ```
-You should see `237 passed`. These tests check the email checks (with fake DNS), vulnerability
+You should see `318 passed`. These tests check the email checks (with fake DNS), vulnerability
 tracking, the risk register, the scheduler, website deletion, and the blocking of private/internal addresses,
 redirect tricks, rate limits, password security, that customers can't see each other's data,
 the scanner rules, the API and the dashboard pages — plus (Phase 3) the agent workflow order, the
 approval gate, prompt-injection resistance, AI-output validation, chatbot data isolation and safety
 refusals, rule-based labelling and rate limits — and (Phase 4) plan limits, subscriptions,
 cancellation, invoice tax math, MRR/churn math, the live-key guard, Stripe webhook signatures and
-duplicate events, account export/deletion and admin-only approvals. AI, the threat feed and **Stripe
+duplicate events, account export/deletion and admin-only approvals — and (Phase 5) compliance readiness
+math and evidence, cloud questionnaire scoring, storage-URL allow-list + SSRF blocking (incl. the cloud
+metadata IP), incident timelines and approval-gated suggestions, PDF/CSV reports, report schedules, the
+simulated outbox and the real-sending switch (with a fake mail server). AI, the threat feed, email and **Stripe
 are simulated in tests** (a test fails if anything tries to reach Stripe), so no key or internet is needed.
 
 ## Part F — Optional: run the REST API
@@ -287,9 +314,15 @@ and labels output "Rule-based (AI unavailable: …)". Built-in caps: 20 calls/ho
    SECRET_KEY = "paste output of: python -c \"import secrets; print(secrets.token_urlsafe(48))\""
    LLM_PROVIDER = "gemini"
    LLM_API_KEY = "your-key"
+   EMAIL_SENDING_ENABLED = "false"
    ```
    The app reads these from `st.secrets` (and from normal environment variables elsewhere). The
-   AI lines are optional.
+   AI lines are optional. Leave `EMAIL_SENDING_ENABLED` false on a demo (approved emails stay in the
+   simulated outbox).
+   *Phase 5 notes:* Streamlit Cloud installs `requirements.txt` automatically, including **fpdf2** (pure Python,
+   no system packages). Under **Advanced settings** pick Python **3.12** (tested) or 3.13 (tested). PDF downloads
+   work from the phone browser. Generated reports and schedules live in the same SQLite file, so they vanish
+   on restart like everything else (see the caveat below), and scheduled reports only run while the app is awake.
 5. **Deploy.** You get an `https://<name>.streamlit.app` link.
 
 ⚠️ **SQLite-wipe caveat:** Community Cloud does not keep files the app writes. Accounts, scans and
@@ -362,7 +395,27 @@ account, identity), create the same products in live mode, use live keys, and se
 `ALLOW_LIVE_PAYMENTS=true`. The app shows a red "LIVE payments" warning. Don't do this before the
 hosting and database are production-ready (Phase 6).
 
-## Limitations (after Phase 4)
+## Part K — Optional: real email delivery of APPROVED messages (Phase 5)
+
+Off by default. Leave it off until you have a business email provider and you're comfortable. When on,
+ShieldFlow still sends **only** items a person approved in **✅ Approvals** (scheduled reports, reminder drafts),
+one recipient per message, at most `EMAIL_MAX_PER_DAY` (default 50) per day.
+
+In `.env` (Codespaces) or Secrets (Streamlit Cloud):
+```
+EMAIL_SENDING_ENABLED=true
+SMTP_HOST=smtp.yourprovider.com
+SMTP_PORT=587
+SMTP_USERNAME=your-smtp-user
+SMTP_PASSWORD=your-smtp-app-password
+SMTP_FROM=reports@yourbusiness.ca
+```
+Use an *app password* or an SMTP key from your provider (Google Workspace, Microsoft 365, Zoho, Brevo…), never
+your main password. Restart the app. **📈 Reports & Analytics → Outbox** then says "REAL email sending is ON".
+Failed sends are shown as *failed* and are not retried automatically. Canada's anti-spam law (CASL) applies to
+emails you send to customers — send reports and reminders only to people who agreed to get them.
+
+## Limitations (after Phase 5)
 
 * Payments are simulated unless you add a Stripe **test** key; real Stripe was tested only with a
   mocked Stripe in our tests (we have no Stripe account). Stripe webhooks need the API hosted publicly;
@@ -380,12 +433,18 @@ hosting and database are production-ready (Phase 6).
 * The assistant's safety filter is keyword-based and may occasionally refuse or allow borderline
   wording; it never performs actions either way.
 * SQLite only; data is not safe on ephemeral hosting.
-* No email sending (reports are downloaded; drafts are copied by you).
+* Email: simulated outbox by default; real SMTP sending was tested only with a fake mail server (we have no
+  SMTP account). Scheduled reports and daily reminder drafts run only while the app is awake.
+* Compliance is a self-assessment (20 + 20 controls), not a full SOC 2 / ISO 27001 control set, audit or certificate.
+* Cloud Security does not connect to cloud accounts (coming soon); questionnaire answers are self-reported; the
+  storage check only tells you whether a URL is publicly listable.
+* Incident playbooks are guidance only; ShieldFlow takes no containment action and is not legal advice.
+* PDF reports use basic fonts (accents are kept; emoji and some symbols are replaced); no logo/branding yet.
 
-## Next exact step (Phase 5)
+## Next exact step (Phase 6)
 
-Update your codespace to Phase 4 (see "Already ran an earlier phase?"), run `python -m pytest -q`
-(expect `237 passed`), then as a test customer try **💳 Billing & Plan** with the simulated payment,
-cancel and resume, and look at the admin **📊 Business Dashboard**. Optional: Part J (Stripe test mode).
-Then say **"Start Phase 5"**: the remaining modules (Compliance Automation, Cloud Security
-Monitoring, Incident Management, Security Reports & Analytics).
+Update your codespace to Phase 5 (see "Already ran an earlier phase?"), run `python -m pytest -q`
+(expect `318 passed`), then try steps 27–30 of Part D: mark a few compliance controls, answer the cloud
+questionnaire, create an incident, download an Executive PDF and approve a scheduled report (it lands in the
+outbox as SIMULATED). Then say **"Start Phase 6"**: security testing, PostgreSQL, production hosting checklist
+and launch preparation with the 90-day plan.

@@ -1,4 +1,4 @@
-# ShieldFlow AI — Architecture (updated Phase 4, v0.4.0)
+# ShieldFlow AI — Architecture (updated Phase 5, v0.5.0)
 
 ShieldFlow AI is a Canadian cybersecurity SaaS for small businesses, freelancers and startups.
 Prices are in CAD. This document covers the **whole planned platform** and is honest about
@@ -22,6 +22,8 @@ what works today.
    email_security · vulns · risk · scheduler            (Phase 2)
    agents/ (7 agents + bus) · llm · threat_intel        (Phase 3)
    plans · billing · payments · tax · accounts          (Phase 4)
+   compliance · cloud · incidents · analytics · outbox
+   agents/reporting (schedules + daily automation)      (Phase 5)
                            │
                            ▼
             SQLite (data/shieldflow.db)  →  PostgreSQL in production (Phase 6)
@@ -41,12 +43,12 @@ what works today.
 | 2 | AI Cybersecurity Chatbot | **Working** (Phase 3; rule-based answers without a key, AI with a free key) | — |
 | 3 | Threat Intelligence | **Working** (Phase 3; CISA KEV, name-level matching) | Canadian Cyber Centre advisories: later |
 | 4 | Vulnerability Management | **Working** (Phase 2) | — |
-| 5 | Compliance Automation (SOC 2 / ISO 27001 evidence) | Coming soon | Phase 5 |
-| 6 | Cloud Security Monitoring | Coming soon | Phase 5 |
+| 5 | Compliance Automation (SOC 2 / ISO 27001 readiness) | **Working** (Phase 5; self-assessment, NOT a certification/audit) | — |
+| 6 | Cloud Security Monitoring | **Working** (Phase 5; questionnaire + public storage URL check) | Cloud account API connections: coming soon |
 | 7 | Email Security (SPF, DKIM, DMARC) | **Working** (Phase 2) | — |
-| 8 | Incident Management | Coming soon | Phase 5 |
+| 8 | Incident Management | **Working** (Phase 5; approval-gated suggestions, guidance-only playbooks) | — |
 | 9 | Risk Management | **Working** (Phase 2) | — |
-| 10 | Security Reports & Analytics | Coming soon (one downloadable HTML report per scan works) | Phase 5 |
+| 10 | Security Reports & Analytics | **Working** (Phase 5; trends, PDF/CSV, scheduled reports via approval + simulated outbox) | Branded/white-label PDFs: later |
 
 ### Phase 2 modules in short
 
@@ -245,6 +247,68 @@ deletion request → admin approval → websites/scans/risks/chats deleted, user
 and usage; suspend/reactivate (logs out everywhere); one-time reset code shown on screen (no email);
 plan change request → approval.
 
+## 3c. Phase 5 — compliance, cloud, incidents, reports and automation
+
+### Compliance readiness (`shieldflow/compliance.py`)
+* Two frameworks, 20 controls each: SOC 2 (Trust Services Criteria references such as CC6.1, A1.2, C1.1)
+  and ISO/IEC 27001:2022 (Clause 6.1 + Annex A references such as A.5.15, A.8.8). Titles are ShieldFlow's own
+  plain-language summaries, not copies of the standards.
+* Per customer and control: status `not_started / in_progress / implemented / not_applicable`, owner, evidence note.
+* **Readiness % = (implemented + ½ × in progress) ÷ controls that apply.**
+* **Automatic supporting evidence** (read-only, never marks a control implemented): latest passive scan per site
+  (HTTPS/redirect, TLS cert + version, HSTS/CSP/clickjacking/nosniff), schedules and recent scans, overdue
+  vulnerabilities, risk register, latest email grade, incidents, public storage checks, cloud questionnaire answers,
+  ShieldFlow's own audit log.
+* Disclaimer shown everywhere (page, CSV, PDF): self-assessment only — not a SOC 2 report, not an ISO certificate,
+  not an audit.
+
+### Cloud Security (`shieldflow/cloud.py`)
+* 14-question posture questionnaire (identity/MFA, root account, access reviews, leavers, keys in code, public
+  buckets, encryption, backups + restore tests, audit logging, alerts, exposed admin ports, patching, training).
+  Weighted score (critical 3 / high 2 / medium 1), unanswered = "unsure", gaps sorted by severity with fixes.
+  The provider field refuses anything that looks like a key/secret/password.
+* **Public storage URL check:** HTTPS only; host must be AWS S3, Google Cloud Storage, Azure Blob, DigitalOcean
+  Spaces or Cloudflare R2 (`*.r2.dev`); ownership checkbox required; one anonymous GET through `SafeFetcher`
+  (DNS answers must be public, every redirect re-validated, timeouts, size cap). Results: `public_listing`
+  (critical), `public_object`, `not_public`, `not_found`, `error`. A redirect to a non-storage host is not trusted.
+  Limit per plan per 24 h (5 / 20 / 50 / 200). No guessing of names, no downloads, no writes.
+* **Coming soon:** cloud account API connections. ShieldFlow never asks for or stores cloud keys.
+
+### Incident Management (`shieldflow/incidents.py`)
+* Incidents: title, description, severity (low→critical), status (open → investigating → contained → resolved →
+  closed; closing requires resolved), assignee, website, playbook, source (`manual` / `suggested`).
+* `incident_events` timeline: created, status, severity, assign, note — with actor and UTC time.
+* Summary: active by severity, resolved, mean time to resolve.
+* **Suggestions:** the Security Monitoring Agent proposes `open_incident` for each CRITICAL failed check in the
+  HUMAN APPROVAL stage (deduplicated against open incidents and pending suggestions). Approving creates the
+  incident; rejecting creates nothing.
+* Playbooks (website security, data breach with PIPEDA steps, account compromise, ransomware, email spoofing,
+  outage, lost device, other) are **guidance only** — no automated action exists.
+
+### Reports & Analytics (`shieldflow/analytics.py`)
+* Trends by month or ISO week: average scan score, scans, issues found/fixed, incidents opened/resolved, email
+  score. Score history per website. Overview with 30-day score change. Admin: per-customer scores and history.
+* CSV exports (score history, vulnerabilities, latest findings, incidents, trends, compliance checklists,
+  customer scores for admins) with spreadsheet-formula neutralisation.
+* PDF reports with **fpdf2** (pure Python): *Executive* (at-a-glance table, monthly score bar chart, top 5 actions,
+  plain-language summary) and *Technical* (per-site scores, every open issue with fix, failing checks with
+  evidence, email findings, cloud gaps and storage checks, incidents, compliance gaps). Core fonts → text is
+  converted to Latin-1 safely. Stored in `generated_reports` for download and attachment.
+
+### Scheduled reports, automation and the outbox (`agents/reporting.py`, `outbox.py`)
+* `report_schedules`: weekly/monthly, executive/technical. Customers can only send to their own account email;
+  admins choose the recipient. Plan limits: Starter 1 monthly; Professional 5, Business 10, Enterprise 25 (weekly or
+  monthly). Past-due/paused/canceled accounts are skipped (retried next day).
+* When due (background scheduler, `POST /api/admin/run-due-reports`, or "Run now"): a five-stage workflow run —
+  Reporting Agent builds the PDF; Business Automation Agent proposes `deliver_report` (one pending at a time per
+  schedule).
+* `run_daily_automation`: once per 24 h prepares renewal / trial-ending reminder drafts (Phase 4 logic) for the admin.
+* **Approval → outbox.** Approving `email_draft` or `deliver_report` calls `outbox.deliver_approved`:
+  * default → row with status `simulated` ("NOT sent") — shown in Reports & Analytics → Outbox;
+  * only if `EMAIL_SENDING_ENABLED=true` **and** `SMTP_HOST` + `SMTP_FROM` are set → one SMTP message with STARTTLS
+    (PDF attached), daily cap `EMAIL_MAX_PER_DAY` (50); failures are recorded (`failed`), never retried automatically.
+  * Recipient/subject are validated (no header injection); an invalid item returns to the approval queue.
+
 ## 4. Security design
 
 * **Authorization first:** a website can't be added without the ownership / written-permission
@@ -268,6 +332,10 @@ plan change request → approval.
 * **Audit log:** registration, login (success/failure/lockout), logout, website add/verify, scan
   start/complete/fail, approvals. Admin-only.
 * **Output safety:** website-supplied text is HTML-escaped in the dashboard and report.
+* **Phase 5:** no cloud credentials anywhere; storage checks reuse the SSRF-safe fetcher and an allow-list of
+  storage hosts; owner scoping on every new table (admins may pick a customer); all new actions audit-logged
+  (`compliance.*`, `cloud.*`, `incident.*`, `report.*`, `report_schedule.*`, `outbox.*`); markdown in user-supplied
+  incident titles is neutralised in widget labels; data export and account deletion include the new tables.
 * **Money safety (P4):** live Stripe keys refused by default; no code path issues refunds, payouts or
   transfers; refunds/plan changes/deletions need an admin approval; tests replace the HTTP layer and
   fail if anything tries to reach api.stripe.com.
@@ -304,6 +372,13 @@ plan change request → approval.
 | expenses | (P4) admin-entered monthly expenses (CAD) for profit |
 | password_resets | (P4) one-time reset codes (sha256 hash only, 60 min expiry) |
 | users (+cols) | (P4) province (for tax), deletion_requested_at |
+| compliance_controls | (P5) per customer + framework + control: status, owner, evidence note |
+| cloud_assessments | (P5) questionnaire answers (JSON), provider label, score |
+| cloud_storage_checks | (P5) public storage URL checks: provider, attestation text, result, HTTP status |
+| incidents / incident_events | (P5) incidents + timeline |
+| generated_reports | (P5) stored PDF/CSV reports (manual or scheduled) |
+| report_schedules | (P5) weekly/monthly report schedules, recipient, next run |
+| outbox | (P5) approved emails: simulated / sent / failed, linked to the approval |
 
 Existing Phase 1 databases are upgraded automatically on start (new columns added).
 
@@ -347,7 +422,18 @@ Existing Phase 1 databases are upgraded automatically on start (new columns adde
 | GET | /api/admin/revenue · /api/admin/activity | admin (P4) |
 | GET/POST/DELETE | /api/admin/expenses | admin (P4) |
 | POST | /api/admin/billing/run-lifecycle | admin (P4) |
+| GET | /api/compliance/{soc2\|iso27001} · /export.csv · PUT /api/compliance/{fw}/{control_id} | owner; admin with `?owner_id=` (P5) |
+| GET | /api/cloud/questions · GET/POST /api/cloud/assessment | owner; admin with `?owner_id=` (P5) |
+| POST | /api/cloud/storage-check (needs `attested: true`) · GET /api/cloud/storage-checks | owner (P5) |
+| GET/POST | /api/incidents · GET /api/incidents/playbooks · GET/PATCH /api/incidents/{id} | owner / admin (P5) |
+| GET | /api/analytics/overview · /trends · /score-history | owner; admin with `?owner_id=` (P5) |
+| GET | /api/admin/analytics/customers · /customers/{id}/history | admin (P5) |
+| GET | /api/reports/export/{dataset}.csv · POST /api/reports/generate · GET /api/reports/generated · /{id}/download | owner / admin (P5) |
+| GET/POST/PUT/DELETE | /api/report-schedules · /{id}/active · POST /{id}/run | owner / admin (P5) |
+| GET | /api/outbox (mode + items) | owner / admin (P5) |
+| POST | /api/admin/run-due-reports · /api/admin/run-daily-automation | admin (P5) |
 
+Phase 5 errors: 400 for invalid input, 404 for someone else's data, 402 for plan limits.
 Status codes added in Phase 4: **402** = plan limit reached or account read-only, **503** = billing refused
 (live Stripe key without `ALLOW_LIVE_PAYMENTS=true`).
 

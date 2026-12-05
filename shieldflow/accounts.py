@@ -171,6 +171,14 @@ def export_data(conn, user: dict) -> dict:
         "approvals": q("SELECT * FROM approvals WHERE user_id=?"),
         "chat_messages": q("SELECT * FROM chat_messages WHERE user_id=?"),
         "threat_matches": q("SELECT * FROM threat_matches WHERE user_id=?"),
+        "compliance_controls": q("SELECT * FROM compliance_controls WHERE user_id=?"),
+        "cloud_assessments": q("SELECT * FROM cloud_assessments WHERE user_id=?"),
+        "cloud_storage_checks": q("SELECT * FROM cloud_storage_checks WHERE user_id=?"),
+        "incidents": q("SELECT * FROM incidents WHERE user_id=?"),
+        "incident_events": q("SELECT e.* FROM incident_events e JOIN incidents i ON i.id=e.incident_id WHERE i.user_id=?"),
+        "report_schedules": q("SELECT * FROM report_schedules WHERE user_id=?"),
+        "generated_reports": q("SELECT id, kind, format, title, source, created_at FROM generated_reports WHERE user_id=?"),
+        "outbox": q("SELECT * FROM outbox WHERE user_id=?"),
         "audit_log_about_you": q("SELECT ts, action, target, ip FROM audit_log WHERE user_id=?"),
     }
 
@@ -205,6 +213,11 @@ def apply_deletion_approval(conn, approver: dict, approval_row) -> str:
         conn.execute("DELETE FROM chat_messages WHERE user_id=?", (uid,))
         conn.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
         conn.execute("DELETE FROM password_resets WHERE user_id=?", (uid,))
+        conn.execute("DELETE FROM incident_events WHERE incident_id IN (SELECT id FROM incidents WHERE user_id=?)", (uid,))
+        for t in ("incidents", "compliance_controls", "cloud_assessments", "cloud_storage_checks", "report_schedules"):
+            conn.execute(f"DELETE FROM {t} WHERE user_id=?", (uid,))
+        conn.execute("UPDATE outbox SET report_id=NULL WHERE user_id=?", (uid,))
+        conn.execute("DELETE FROM generated_reports WHERE user_id=?", (uid,))
         conn.execute("UPDATE subscriptions SET status='canceled', canceled_at=? WHERE user_id=? AND status!='canceled'",
                      (utcnow(), uid))
         conn.execute("UPDATE users SET email=?, full_name=NULL, company=NULL, is_active=0, password_hash=? WHERE id=?",

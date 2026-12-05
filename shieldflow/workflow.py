@@ -104,9 +104,11 @@ def run_scan(conn: sqlite3.Connection, user: dict, website_id: int, settings: Se
         finding_dicts = rows(conn.execute("SELECT * FROM findings WHERE scan_id=?", (scan_id,)))
         context = scan_context(site, scan_row, finding_dicts, threat, title)
         plans, risks_ = sm.propose(bus, website_id)
+        incidents_ = sm.propose_incidents(bus, website_id, site["hostname"])
         ba_out = ba.propose(bus, decision, site, llm, context)
         bus.stage_summary(f"{len(bus.proposals)} item(s) queued for a human: {plans} fix plan(s), {risks_} risk "
-                          f"suggestion(s), {ba_out['count']} follow-up(s). Nothing executed automatically.")
+                          f"suggestion(s), {incidents_} incident suggestion(s), {ba_out['count']} follow-up(s). "
+                          "Nothing executed automatically.")
 
         # ---- 5. REPORT ----
         bus.enter(STAGES[4], [rep.name])
@@ -273,8 +275,12 @@ def _execute_approved(conn, user, row, ip) -> str:
     if kind == "account_deletion":
         from .accounts import apply_deletion_approval
         return apply_deletion_approval(conn, user, row)
-    if kind == "email_draft":
-        return "draft approved - copy it and send it yourself; ShieldFlow never sends email"
+    if kind == "open_incident":
+        from .incidents import apply_approval as open_incident
+        return open_incident(conn, user, row, json.loads(row["payload"] or "{}"))
+    if kind in ("email_draft", "deliver_report"):
+        from .outbox import deliver_approved
+        return deliver_approved(conn, user, row)
     if kind == "follow_up_task":
         return "added to your follow-up tasks"
     return "recorded (no automatic change)"

@@ -27,7 +27,9 @@ PROPOSAL_TYPES = {
     "add_risk": "Add a risk to the risk register",
     "follow_up_task": "Add a follow-up task to your list",
     "enable_schedule": "Turn on automatic passive re-scans for a website",
-    "email_draft": "An email draft for you to copy and send yourself (ShieldFlow never sends email)",
+    "email_draft": "An email draft. Approving puts it in the outbox (simulated unless real sending is switched on by the admin)",
+    "open_incident": "Open an incident for a critical finding (nothing is opened until you approve)",
+    "deliver_report": "Deliver a scheduled security report (simulated outbox unless real sending is switched on)",
 }
 
 

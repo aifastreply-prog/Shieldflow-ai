@@ -3,9 +3,10 @@
 Phase 4: built from real billing data (billing.renewal_candidates): active subscriptions that
 renew within REMINDER_DAYS days and trials that end within REMINDER_DAYS days. Each draft shows the
 real price, the sales tax that will be added (if TAX_ENABLED) and the renewal date. Drafts go
-through the agent workflow and wait as pending approvals. Approving one only marks it ready for
-the admin to copy and send personally - ShieldFlow never sends email. Customer data is not
-sent to any AI service for this.
+through the agent workflow and wait as pending approvals. Phase 5: approving one places it in the
+outbox - SIMULATED (not sent) unless the admin switched real sending on (EMAIL_SENDING_ENABLED, see
+outbox.py). Nothing is sent without approval. The scheduler also prepares these drafts once a day
+(run_daily_automation). Customer data is not sent to any AI service for this.
 """
 from __future__ import annotations
 
@@ -19,11 +20,12 @@ TEMPLATE_LABEL = "Rule-based template (no AI used for customer data)"
 REMINDER_DAYS = 7
 
 
-def draft_renewal_reminders(conn, admin: dict, ip: str | None = None, days: int = REMINDER_DAYS) -> dict:
+def draft_renewal_reminders(conn, admin: dict, ip: str | None = None, days: int = REMINDER_DAYS,
+                            trigger: str = "admin:reminder_drafts") -> dict:
     if admin.get("role") != "admin":
         raise PermissionError("Only admins can draft customer reminders.")
     ba, rep = BusinessAutomationAgent(), ReportingAgent()
-    bus = WorkflowBus(conn, actor=admin, owner_id=admin["id"], website_id=None, trigger="admin:reminder_drafts",
+    bus = WorkflowBus(conn, actor=admin, owner_id=admin["id"], website_id=None, trigger=trigger,
                       ai_mode=TEMPLATE_LABEL, ip=ip)
     bus.start()
     bus.enter(STAGES[0], [ba.name])
@@ -63,12 +65,12 @@ def draft_renewal_reminders(conn, admin: dict, ip: str | None = None, days: int 
             msg = (f"Your {c['plan_name']} plan renews on {date} for {money}. Nothing to do if you'd like to "
                    "continue. To change or cancel, open 'Billing & Plan' in the app before that date.")
         body = f"Hi {c['full_name'] or 'there'},\n\n{msg}\n\nQuestions? Just reply.\n\nThanks,\nShieldFlow AI"
-        bus.propose(ba, "email_draft", f"Email draft (copy & send yourself) to {c['email']}: "
+        bus.propose(ba, "email_draft", f"Email draft to {c['email']}: "
                                        f"{'trial ending' if trial else 'renewal'} {date}",
                     payload={"customer_id": c["user_id"], "to": c["email"], "subject": subject, "body": body,
                              "mode": TEMPLATE_LABEL, "renewal_date": date, "amount_cents": t["total_cents"]})
     bus.activity(ba, "waiting" if todo else "done",
-                 f"{len(todo)} email draft(s) waiting for approval. Nothing is sent by ShieldFlow.")
+                 f"{len(todo)} email draft(s) waiting for approval. Nothing is sent without approval.")
     bus.enter(STAGES[4], [rep.name])
     bus.activity(rep, "done", f"Reminder-draft run finished: {len(todo)} draft(s).")
     bus.finish()

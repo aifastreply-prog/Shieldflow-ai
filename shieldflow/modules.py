@@ -1,4 +1,5 @@
-"""The 10 ShieldFlow AI modules and their honest status (updated in Phase 3)."""
+"""The 10 ShieldFlow AI modules and their honest status (updated in Phase 5: all 10 have a working core;
+parts that are still not built are named "coming soon" inside the summary)."""
 
 LIVE = "Working"
 SOON = "Coming soon"
@@ -17,17 +18,24 @@ MODULES = [
     {"key": "vuln_mgmt", "name": "Vulnerability Management", "status": LIVE, "phase": 2,
      "summary": "Findings become tracked records: status, owner, due date by severity, history; "
                 "re-scans verify fixes."},
-    {"key": "compliance", "name": "Compliance Automation (SOC 2 / ISO 27001)", "status": SOON, "phase": 5,
-     "summary": "Evidence tracking against controls. Not a certification."},
-    {"key": "cloud", "name": "Cloud Security Monitoring", "status": SOON, "phase": 5,
-     "summary": "Read-only checks of cloud accounts the customer connects."},
+    {"key": "compliance", "name": "Compliance Automation (SOC 2 / ISO 27001)", "status": LIVE, "phase": 5,
+     "summary": "Readiness SELF-ASSESSMENT: 20 SOC 2 + 20 ISO 27001 controls you mark with evidence notes, a "
+                "readiness %, and supporting evidence pulled from your scans, email checks, vulnerabilities, risks, "
+                "incidents and cloud answers. Not a certification or an audit."},
+    {"key": "cloud", "name": "Cloud Security Monitoring", "status": LIVE, "phase": 5,
+     "summary": "Credential-free posture questionnaire (MFA, public buckets, backups, logging...) with a score, plus "
+                "an optional check that a public storage URL you own is not publicly listable (SSRF-safe, one GET). "
+                "Connecting cloud accounts by API: coming soon. ShieldFlow never asks for cloud keys."},
     {"key": "email", "name": "Email Security (SPF, DKIM, DMARC)", "status": LIVE, "phase": 2,
      "summary": "Reads public DNS records: SPF, DMARC and DKIM (common + your selectors), graded A-F."},
-    {"key": "incidents", "name": "Incident Management", "status": SOON, "phase": 5,
-     "summary": "Log, assign and track security incidents with human approval."},
+    {"key": "incidents", "name": "Incident Management", "status": LIVE, "phase": 5,
+     "summary": "Create, assign and track incidents (severity, status, timeline). Critical scan findings become "
+                "incident SUGGESTIONS that need your approval. Playbooks are guidance only - no automatic actions."},
     {"key": "risk", "name": "Risk Management", "status": LIVE, "phase": 2,
      "summary": "Risk register with likelihood x impact scoring, heat map, and risk suggestions "
                 "that need your approval."},
-    {"key": "reports", "name": "Security Reports & Analytics", "status": SOON, "phase": 5,
-     "summary": "Scheduled, branded reports. (Phase 1: one downloadable HTML report per scan.)"},
+    {"key": "reports", "name": "Security Reports & Analytics", "status": LIVE, "phase": 5,
+     "summary": "Score trends and history, executive and technical PDF reports, CSV exports, weekly/monthly "
+                "scheduled reports. Delivery needs approval and uses a simulated outbox unless real email "
+                "sending is switched on by the admin."},
 ]

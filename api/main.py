@@ -14,8 +14,11 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from shieldflow import (APP_NAME, __version__, accounts, audit, auth, billing, email_security, llm, payments, plans,
-                        risk, scheduler, stats, tax, threat_intel, vulns, websites, workflow)
+from fastapi.responses import PlainTextResponse, Response
+from shieldflow import (APP_NAME, __version__, accounts, analytics, audit, auth, billing, cloud, compliance,
+                        email_security, incidents, llm, outbox, payments, plans, risk, scheduler, stats, tax,
+                        threat_intel, vulns, websites, workflow)
+from shieldflow.agents import reporting as report_sched
 from shieldflow.agents import CustomerSupportAgent, GateViolation
 from shieldflow.agents.automation import draft_renewal_reminders
 from shieldflow.config import get_settings
@@ -25,7 +28,7 @@ from shieldflow.ratelimit import RateLimitError
 from shieldflow.services import get_conn
 
 app = FastAPI(title=f"{APP_NAME} API", version=__version__,
-              description="Phase 4. Passive website + email (DNS) checks, seven agents in a controlled workflow, optional AI "
+              description="Phase 5. Passive website + email (DNS) checks, seven agents in a controlled workflow, optional AI "
                           "(rule-based without a key), plans with limits, subscriptions, invoices (CAD) and payments "
                           "(Stripe TEST mode or a clearly labelled simulated provider). Live Stripe keys are refused "
                           "unless ALLOW_LIVE_PAYMENTS=true. Nothing changes or is sent without human approval.")
@@ -835,3 +838,262 @@ def run_lifecycle(user: dict = Depends(admin_user), conn: sqlite3.Connection = D
     out = billing.run_lifecycle(conn)
     audit.log(conn, "billing.lifecycle_run", user=user, details={"changes": len(out)})
     return {"changes": out}
+
+
+# ================= Phase 5: compliance, cloud, incidents, reports & automation =================
+
+@app.exception_handler(compliance.ComplianceError)
+@app.exception_handler(cloud.CloudError)
+@app.exception_handler(incidents.IncidentError)
+@app.exception_handler(analytics.ReportError)
+@app.exception_handler(report_sched.ScheduleError)
+@app.exception_handler(outbox.OutboxError)
+def _phase5_error(_request, exc):
+    msg = str(exc)
+    return JSONResponse(status_code=404 if "not found" in msg.lower() else 400, content={"detail": msg})
+
+
+class ControlIn(BaseModel):
+    status: Literal["not_started", "in_progress", "implemented", "not_applicable"]
+    evidence_note: str = Field(default="", max_length=2000)
+    owner: str = Field(default="", max_length=100)
+
+
+@app.get("/api/compliance/{framework}")
+def get_compliance(framework: str, owner_id: int | None = None, user: dict = Depends(current_user),
+                   conn: sqlite3.Connection = Depends(db)):
+    """Readiness SELF-ASSESSMENT checklist (not a certification or audit)."""
+    return compliance.checklist(conn, user, framework, owner_id)
+
+
+@app.put("/api/compliance/{framework}/{control_id}")
+def put_control(framework: str, control_id: str, body: ControlIn, request: Request, owner_id: int | None = None,
+                user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(db)):
+    return compliance.update_control(conn, user, framework, control_id, status=body.status,
+                                     evidence_note=body.evidence_note, owner=body.owner, owner_id=owner_id,
+                                     ip=client_ip(request))
+
+
+@app.get("/api/compliance/{framework}/export.csv", response_class=PlainTextResponse)
+def compliance_csv(framework: str, owner_id: int | None = None, user: dict = Depends(current_user),
+                   conn: sqlite3.Connection = Depends(db)):
+    return PlainTextResponse(compliance.export_csv(conn, user, framework, owner_id), media_type="text/csv")
+
+
+class CloudAssessmentIn(BaseModel):
+    provider: str = Field(default="", max_length=40)
+    answers: dict[str, Literal["yes", "no", "unsure", "na"]]
+
+
+class StorageCheckIn(BaseModel):
+    url: str = Field(max_length=500)
+    attested: bool = False
+
+
+@app.get("/api/cloud/questions")
+def cloud_questions():
+    return {"questions": [{"id": q[0], "area": q[1], "question": q[2], "severity": q[3]} for q in cloud.QUESTIONS],
+            "answers": list(cloud.ANSWERS), "coming_soon": cloud.COMING_SOON}
+
+
+@app.get("/api/cloud/assessment")
+def get_cloud(owner_id: int | None = None, user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(db)):
+    return {"latest": cloud.latest_assessment(conn, user, owner_id),
+            "history": cloud.assessment_history(conn, user, owner_id)}
+
+
+@app.post("/api/cloud/assessment", status_code=201)
+def post_cloud(body: CloudAssessmentIn, request: Request, owner_id: int | None = None,
+               user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(db)):
+    return cloud.save_assessment(conn, user, body.answers, provider=body.provider, owner_id=owner_id,
+                                 ip=client_ip(request))
+
+
+@app.post("/api/cloud/storage-check", status_code=201)
+def storage_check(body: StorageCheckIn, request: Request, user: dict = Depends(current_user),
+                  conn: sqlite3.Connection = Depends(db)):
+    """One anonymous GET to a PUBLIC storage URL you own, through the SSRF-safe fetcher. No credentials."""
+    return cloud.check_storage_url(conn, user, body.url, attested=body.attested, ip=client_ip(request))
+
+
+@app.get("/api/cloud/storage-checks")
+def storage_checks(owner_id: int | None = None, user: dict = Depends(current_user),
+                   conn: sqlite3.Connection = Depends(db)):
+    return cloud.list_storage_checks(conn, user, owner_id)
+
+
+class IncidentIn(BaseModel):
+    title: str = Field(max_length=200)
+    severity: Literal["low", "medium", "high", "critical"]
+    description: str = Field(default="", max_length=4000)
+    playbook: str = "other"
+    assignee: str = Field(default="", max_length=100)
+    website_id: int | None = None
+    owner_user_id: int | None = None
+
+
+class IncidentUpdateIn(BaseModel):
+    status: Literal["open", "investigating", "contained", "resolved", "closed"] | None = None
+    severity: Literal["low", "medium", "high", "critical"] | None = None
+    assignee: str | None = Field(default=None, max_length=100)
+    note: str | None = Field(default=None, max_length=2000)
+
+
+@app.get("/api/incidents")
+def get_incidents(status: str | None = None, user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(db)):
+    return {"summary": incidents.summary(conn, user), "incidents": incidents.list_incidents(conn, user, status)}
+
+
+@app.get("/api/incidents/playbooks")
+def get_playbooks():
+    return {"note": incidents.GUIDANCE_NOTE, "playbooks": incidents.PLAYBOOKS}
+
+
+@app.post("/api/incidents", status_code=201)
+def post_incident(body: IncidentIn, request: Request, user: dict = Depends(current_user),
+                  conn: sqlite3.Connection = Depends(db)):
+    return incidents.create(conn, user, body.title, severity=body.severity, description=body.description,
+                            playbook=body.playbook, assignee=body.assignee, website_id=body.website_id,
+                            owner_user_id=body.owner_user_id, ip=client_ip(request))
+
+
+@app.get("/api/incidents/{incident_id}")
+def get_incident(incident_id: int, user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(db)):
+    return incidents.get(conn, user, incident_id)
+
+
+@app.patch("/api/incidents/{incident_id}")
+def patch_incident(incident_id: int, body: IncidentUpdateIn, request: Request, user: dict = Depends(current_user),
+                   conn: sqlite3.Connection = Depends(db)):
+    return incidents.update(conn, user, incident_id, status=body.status, severity=body.severity,
+                            assignee=body.assignee, note=body.note, ip=client_ip(request))
+
+
+@app.get("/api/analytics/overview")
+def analytics_overview(owner_id: int | None = None, user: dict = Depends(current_user),
+                       conn: sqlite3.Connection = Depends(db)):
+    return analytics.overview(conn, user, owner_id)
+
+
+@app.get("/api/analytics/trends")
+def analytics_trends(period: Literal["week", "month"] = "month", n: int = 6, owner_id: int | None = None,
+                     user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(db)):
+    return analytics.trends(conn, user, owner_id, period, n)
+
+
+@app.get("/api/analytics/score-history")
+def analytics_history(website_id: int | None = None, owner_id: int | None = None, user: dict = Depends(current_user),
+                      conn: sqlite3.Connection = Depends(db)):
+    return analytics.score_history(conn, user, owner_id, website_id)
+
+
+@app.get("/api/admin/analytics/customers")
+def admin_customer_scores(user: dict = Depends(admin_user), conn: sqlite3.Connection = Depends(db)):
+    return analytics.customer_scores(conn, user)
+
+
+@app.get("/api/admin/analytics/customers/{customer_id}/history")
+def admin_customer_history(customer_id: int, period: Literal["week", "month"] = "month", n: int = 6,
+                           user: dict = Depends(admin_user), conn: sqlite3.Connection = Depends(db)):
+    return analytics.customer_score_history(conn, user, customer_id, period, n)
+
+
+@app.get("/api/reports/export/{dataset}.csv", response_class=PlainTextResponse)
+def export_dataset(dataset: str, owner_id: int | None = None, user: dict = Depends(current_user),
+                   conn: sqlite3.Connection = Depends(db)):
+    if dataset == "customer_scores" and user["role"] != "admin":
+        raise HTTPException(403, "Admins only.")
+    return PlainTextResponse(analytics.export_csv(conn, user, dataset, owner_id), media_type="text/csv")
+
+
+class GenerateIn(BaseModel):
+    kind: Literal["executive", "technical"] = "executive"
+    format: Literal["pdf", "csv"] = "pdf"
+    dataset: str = "vulnerabilities"
+    owner_id: int | None = None
+
+
+@app.post("/api/reports/generate", status_code=201)
+def generate_report(body: GenerateIn, request: Request, user: dict = Depends(current_user),
+                    conn: sqlite3.Connection = Depends(db)):
+    if body.dataset == "customer_scores" and user["role"] != "admin":
+        raise HTTPException(403, "Admins only.")
+    return analytics.generate(conn, user, body.kind, body.format, owner_id=body.owner_id, dataset=body.dataset,
+                              ip=client_ip(request))
+
+
+@app.get("/api/reports/generated")
+def list_generated(owner_id: int | None = None, user: dict = Depends(current_user),
+                   conn: sqlite3.Connection = Depends(db)):
+    return analytics.list_generated(conn, user, owner_id)
+
+
+@app.get("/api/reports/generated/{report_id}/download")
+def download_generated(report_id: int, user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(db)):
+    r = analytics.get_generated(conn, user, report_id)
+    mime = "application/pdf" if r["format"] == "pdf" else "text/csv"
+    return Response(content=bytes(r["content"]), media_type=mime,
+                    headers={"Content-Disposition": f'attachment; filename="{analytics.filename(r)}"'})
+
+
+class ReportScheduleIn(BaseModel):
+    kind: Literal["executive", "technical"] = "executive"
+    frequency: Literal["weekly", "monthly"] = "monthly"
+    recipient_email: str | None = Field(default=None, max_length=200)
+    owner_id: int | None = None
+
+
+class ActiveIn(BaseModel):
+    active: bool
+
+
+@app.get("/api/report-schedules")
+def get_report_schedules(user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(db)):
+    return report_sched.list_schedules(conn, user)
+
+
+@app.post("/api/report-schedules", status_code=201)
+def post_report_schedule(body: ReportScheduleIn, request: Request, user: dict = Depends(current_user),
+                         conn: sqlite3.Connection = Depends(db)):
+    return report_sched.create_schedule(conn, user, kind=body.kind, frequency=body.frequency,
+                                        recipient_email=body.recipient_email, owner_id=body.owner_id,
+                                        ip=client_ip(request))
+
+
+@app.put("/api/report-schedules/{schedule_id}/active")
+def put_schedule_active(schedule_id: int, body: ActiveIn, request: Request, user: dict = Depends(current_user),
+                        conn: sqlite3.Connection = Depends(db)):
+    return report_sched.set_active(conn, user, schedule_id, body.active, ip=client_ip(request))
+
+
+@app.post("/api/report-schedules/{schedule_id}/run")
+def run_schedule_now(schedule_id: int, request: Request, user: dict = Depends(current_user),
+                     conn: sqlite3.Connection = Depends(db)):
+    """Build the report now; delivery is proposed for approval (never sent automatically)."""
+    return report_sched.run_now(conn, user, schedule_id, ip=client_ip(request))
+
+
+@app.delete("/api/report-schedules/{schedule_id}")
+def delete_report_schedule(schedule_id: int, request: Request, user: dict = Depends(current_user),
+                           conn: sqlite3.Connection = Depends(db)):
+    report_sched.delete_schedule(conn, user, schedule_id, ip=client_ip(request))
+    return {"deleted": schedule_id}
+
+
+@app.get("/api/outbox")
+def get_outbox(user: dict = Depends(current_user), conn: sqlite3.Connection = Depends(db)):
+    return {"mode": outbox.mode_label(), "real_sending_enabled": outbox.sending_enabled(),
+            "items": outbox.list_outbox(conn, user)}
+
+
+@app.post("/api/admin/run-due-reports")
+def run_due_reports(user: dict = Depends(admin_user), conn: sqlite3.Connection = Depends(db)):
+    out = report_sched.run_due_reports(conn)
+    audit.log(conn, "report_schedule.run_due", user=user, details={"runs": len(out)})
+    return {"runs": out}
+
+
+@app.post("/api/admin/run-daily-automation")
+def run_daily_automation(user: dict = Depends(admin_user), conn: sqlite3.Connection = Depends(db)):
+    """Renewal / trial-ending reminder drafts (pending approval). Runs at most once per 24 h."""
+    return report_sched.run_daily_automation(conn)

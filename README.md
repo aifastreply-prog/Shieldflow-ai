@@ -1,4 +1,4 @@
-# 🛡️ ShieldFlow AI — Phase 4 (v0.4.0)
+# 🛡️ ShieldFlow AI — Phase 5 (v0.5.0)
 
 Safe, passive website security monitoring for Canadian small businesses (CAD pricing).
 
@@ -29,7 +29,21 @@ ARR, churn, revenue, expenses, profit) · My Account (profile, password, JSON da
 request) · admin customer management (suspend, one-time reset code, plan changes via approval) ·
 renewal reminder *drafts* (never sent).
 
-**Coming soon (not faked):** 4 of the 10 modules (Phase 5).
+**Added in Phase 5 — all 10 modules now have a working core:**
+* **Compliance readiness (SOC 2 / ISO 27001)** — 20 + 20 controls you mark (with owner and evidence notes), a
+  readiness %, and supporting evidence pulled from your scans, email checks, vulnerabilities, risks, incidents and
+  cloud answers. **Self-assessment only — not a certification or an audit.**
+* **Cloud Security** — credential-free posture questionnaire (MFA, public buckets, backups, logging…) with a score
+  and fixes, plus an optional check that a public storage URL *you own* is not publicly listable (one anonymous GET
+  through the same SSRF-safe fetcher). **Connecting cloud accounts by API: coming soon.** No cloud keys, ever.
+* **Incident Management** — create, assign and track incidents (severity, status, timeline); critical scan
+  findings become incident *suggestions* that need your approval; guidance-only playbooks (incl. PIPEDA breach steps).
+* **Security Reports & Analytics** — score trends and history, per-customer scores (admin), executive and technical
+  **PDF** reports, CSV exports, weekly/monthly **scheduled reports**.
+* **Reporting + Business Automation agents** — build scheduled reports and renewal/trial reminder drafts; every
+  delivery waits in the approval queue, then goes to a **simulated outbox**. Real email only if the admin sets
+  `EMAIL_SENDING_ENABLED=true` + SMTP settings (off by default), and still only after approval.
+
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Quick start
@@ -43,7 +57,7 @@ uvicorn api.main:app --port 8000   # optional REST API, docs at /docs
 ```
 
 On an Android phone: follow **[docs/ANDROID_SETUP.md](docs/ANDROID_SETUP.md)**.
-Results: **[docs/PHASE1_REPORT.md](docs/PHASE1_REPORT.md)** · **[docs/PHASE2_REPORT.md](docs/PHASE2_REPORT.md)** · **[docs/PHASE3_REPORT.md](docs/PHASE3_REPORT.md)** · **[docs/PHASE4_REPORT.md](docs/PHASE4_REPORT.md)**.
+Results: **[docs/PHASE1_REPORT.md](docs/PHASE1_REPORT.md)** · **[docs/PHASE2_REPORT.md](docs/PHASE2_REPORT.md)** · **[docs/PHASE3_REPORT.md](docs/PHASE3_REPORT.md)** · **[docs/PHASE4_REPORT.md](docs/PHASE4_REPORT.md)** · **[docs/PHASE5_REPORT.md](docs/PHASE5_REPORT.md)**.
 
 ## Project layout
 
@@ -76,7 +90,13 @@ shieldflow/             core package
   payments.py           simulated provider, Stripe test mode, live-key guard, webhook, sync (Phase 4)
   tax.py                HST/GST by province, off by default (Phase 4)
   accounts.py           profile, reset codes, suspend, export, deletion, admin plan changes (Phase 4)
-tests/                  pytest suite (237 tests)
+  compliance.py         SOC 2 / ISO 27001 readiness checklist + automatic evidence (Phase 5)
+  cloud.py              cloud posture questionnaire + public storage URL check (Phase 5)
+  incidents.py          incidents, timeline, playbooks, approved suggestions (Phase 5)
+  analytics.py          trends, score history, PDF (fpdf2) + CSV reports (Phase 5)
+  outbox.py             approved emails: simulated by default, optional SMTP (Phase 5)
+  agents/reporting.py   report schedules + daily automation through the agent workflow (Phase 5)
+tests/                  pytest suite (318 tests)
 docs/                   architecture, Android guide, phase reports
 ```
 
@@ -84,6 +104,8 @@ docs/                   architecture, Android guide, phase reports
 
 Only sites you own or have written permission for · private/internal addresses refused (also
 after DNS and on every redirect) · rate limits & timeouts · no exploitation, brute force or
-crawling · nothing changes or is sent without human approval · AI can only propose, never act ·
+crawling · nothing changes or is sent without human approval (email is a simulated outbox unless the admin
+turns real sending on) · AI can only propose, never act · no cloud credentials are ever requested or stored ·
+compliance results are labelled as a self-assessment, never a certification ·
 no real money without your explicit switch (`ALLOW_LIVE_PAYMENTS=true`); ShieldFlow never refunds or moves money ·
 scanned website text is treated as untrusted data · everything important is audit-logged.

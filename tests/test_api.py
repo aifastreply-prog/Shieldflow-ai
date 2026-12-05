@@ -19,7 +19,7 @@ def test_health_and_modules():
     c = client()
     assert c.get("/health").json()["status"] == "ok"
     mods = c.get("/api/modules").json()
-    assert len(mods) == 10 and sum(m["status"] == "Working" for m in mods) == 6
+    assert len(mods) == 10 and sum(m["status"] == "Working" for m in mods) == 10
 
 
 def test_plans_in_cad():

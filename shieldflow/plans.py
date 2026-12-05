@@ -10,6 +10,15 @@ Limits (documented in docs/ARCHITECTURE.md):
 | Enterprise   | 100*     | daily or weekly  | 300*             | 1000*              | 1000*              |
 (* default; admin agrees custom terms)
 
+Phase 5 additions:
+| Plan         | Public storage URL checks/day | Scheduled reports           |
+|--------------|-------------------------------|-----------------------------|
+| Starter      | 5                             | 1 (monthly only)            |
+| Professional | 20                            | 5 (weekly or monthly)       |
+| Business     | 50                            | 10 (weekly or monthly)      |
+| Enterprise   | 200*                          | 25* (weekly or monthly)     |
+Compliance checklists, incidents, PDF/CSV downloads are included in every plan.
+
 Status rules: trialing (14 days) and active can use everything in their plan. past_due, paused and
 canceled are read-only: you can still sign in, see findings, reports and invoices, and export your
 data, but you can't add websites or run new checks until payment is sorted. Admins are not limited.
@@ -21,13 +30,17 @@ from datetime import datetime, timedelta, timezone
 
 LIMITS = {
     "starter": {"websites": 2, "schedules": ("off", "weekly"), "scans_per_day": 10, "email_checks_per_month": 10,
-                "assistant_per_day": 20},
+                "assistant_per_day": 20,
+                "cloud_checks_per_day": 5, "report_schedules": 1, "report_frequencies": ("monthly",)},
     "professional": {"websites": 10, "schedules": ("off", "daily", "weekly"), "scans_per_day": 40,
-                     "email_checks_per_month": 60, "assistant_per_day": 100},
+                     "email_checks_per_month": 60, "assistant_per_day": 100,
+                     "cloud_checks_per_day": 20, "report_schedules": 5, "report_frequencies": ("weekly", "monthly")},
     "business": {"websites": 25, "schedules": ("off", "daily", "weekly"), "scans_per_day": 100,
-                 "email_checks_per_month": 200, "assistant_per_day": 300},
+                 "email_checks_per_month": 200, "assistant_per_day": 300,
+                 "cloud_checks_per_day": 50, "report_schedules": 10, "report_frequencies": ("weekly", "monthly")},
     "enterprise": {"websites": 100, "schedules": ("off", "daily", "weekly"), "scans_per_day": 300,
-                   "email_checks_per_month": 1000, "assistant_per_day": 1000},
+                   "email_checks_per_month": 1000, "assistant_per_day": 1000,
+                   "cloud_checks_per_day": 200, "report_schedules": 25, "report_frequencies": ("weekly", "monthly")},
 }
 ENTITLED = ("trialing", "active")
 TRIAL_DAYS = 14
@@ -104,6 +117,23 @@ def check(conn: sqlite3.Connection, user: dict, action: str, *, owner_id: int | 
         if n >= lim["assistant_per_day"]:
             raise PlanLimitError(f"Daily assistant limit reached ({lim['assistant_per_day']} messages on "
                                  f"{sub['plan_name']}).")
+    elif action == "cloud_check":
+        since = (now - timedelta(days=1)).replace(microsecond=0).isoformat()
+        n = conn.execute("SELECT COUNT(*) FROM cloud_storage_checks WHERE user_id=? AND checked_at>=?",
+                         (user["id"], since)).fetchone()[0]
+        if n >= lim["cloud_checks_per_day"]:
+            raise PlanLimitError(f"Daily storage-URL check limit reached ({lim['cloud_checks_per_day']} per 24 h on "
+                                 f"{sub['plan_name']}).")
+    elif action == "report_schedule":
+        if value is not None and value not in lim["report_frequencies"]:
+            raise PlanLimitError(f"'{value}' reports are not included in {sub['plan_name']} "
+                                 f"(allowed: {', '.join(lim['report_frequencies'])}).")
+        n = conn.execute("SELECT COUNT(*) FROM report_schedules WHERE user_id=? AND active=1", (user["id"],)).fetchone()[0]
+        if n >= lim["report_schedules"]:
+            raise PlanLimitError(f"Your {sub['plan_name']} plan allows {lim['report_schedules']} active report "
+                                 "schedule(s). Upgrade in 💳 Billing & Plan for more.")
+    elif action == "use":
+        pass  # entitlement only (trialing/active) - checked above
     else:
         raise ValueError(f"unknown action {action}")
 

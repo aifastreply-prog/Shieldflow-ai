@@ -1,4 +1,4 @@
-"""ShieldFlow AI - Streamlit dashboard (Phase 3).
+"""ShieldFlow AI - Streamlit dashboard (Phase 5).
 
 Run:  streamlit run app.py
 This single process is all you need on Replit. It uses the same tested core
@@ -6,6 +6,7 @@ code (the `shieldflow` package) as the FastAPI API in api/main.py.
 """
 from __future__ import annotations
 
+import re
 import time
 from html import escape
 
@@ -15,8 +16,12 @@ import streamlit.components.v1 as components
 
 import json
 
-from shieldflow import (APP_NAME, __version__, accounts, audit, auth, billing, email_security, llm, payments, plans,
-                        risk, scheduler, services, stats, tax, threat_intel, vulns, websites, workflow)
+from shieldflow import (APP_NAME, __version__, accounts, analytics, audit, auth, billing, cloud, compliance,
+                        email_security, incidents, llm, outbox, payments, plans, risk, scheduler, services, stats, tax,
+                        threat_intel, vulns, websites, workflow)
+from shieldflow.agents.reporting import (ScheduleError, create_schedule,
+                                         delete_schedule, list_schedules, run_now, set_active)
+from shieldflow.outbox import OutboxError
 from shieldflow.agents import CustomerSupportAgent
 from shieldflow.agents.automation import draft_renewal_reminders
 from shieldflow.config import get_settings
@@ -460,7 +465,8 @@ def page_approvals(user: dict) -> None:
     hero("Pending Approvals", "Human approval is required before any fix or external action. Nothing is automatic.")
     st.caption("Approving records your decision and marks the fix plan as approved. ShieldFlow "
                "never changes your website itself - you or your web developer apply the fix. "
-               "Approving a risk suggestion adds it to your Risk Register. Email drafts are never sent by ShieldFlow.")
+               "Approving a risk suggestion adds it to your Risk Register; an incident suggestion opens an incident. "
+               "Approved emails go to the outbox: " + outbox.mode_label() + ".")
     pending = workflow.list_approvals(conn, user, "pending")
     if not pending:
         st.success("Nothing waiting for approval.")
@@ -471,10 +477,14 @@ def page_approvals(user: dict) -> None:
                 st.caption(f"Customer: {a['owner_email']}")
             st.text(a["description"])
             payload = json.loads(a.get("payload") or "{}")
-            if a["action_type"] == "email_draft":
-                st.caption("Email DRAFT. Approving does not send it - you copy and send it yourself.")
+            if a["action_type"] in ("email_draft", "deliver_report"):
+                st.caption(("Scheduled report delivery (PDF attached). " if a["action_type"] == "deliver_report" else
+                            "Email DRAFT. ") + "Approving places it in the outbox - " + outbox.mode_label() + ".")
                 st.code(f"To: {payload.get('to')}\nSubject: {payload.get('subject')}\n\n{payload.get('body')}",
                         language=None)
+            elif a["action_type"] == "open_incident":
+                st.caption("Approving opens an incident (status 'open') with a guidance playbook. No other action is "
+                           "taken. Rejecting just dismisses the suggestion.")
             elif a["action_type"] == "follow_up_task" and payload.get("detail"):
                 st.text(payload["detail"])
                 st.caption(payload.get("mode", ""))
@@ -503,23 +513,6 @@ def page_approvals(user: dict) -> None:
         st.subheader("Decided")
         st.dataframe(pd.DataFrame(done)[["id", "hostname", "status", "decided_at", "decision_note", "description"]],
                      hide_index=True, width="stretch")
-
-
-def page_reports(user: dict) -> None:
-    hero("Reports", "Download a report for any completed scan.")
-    scans = [s for s in workflow.list_scans(conn, user) if s["status"] == "completed"]
-    if not scans:
-        st.info("No completed scans yet.")
-        return
-    for s in scans[:50]:
-        c1, c2 = st.columns([3, 1])
-        c1.write(f"#{s['id']} · {s['hostname']} · {s['started_at']} (UTC) · score {s['score']} · {s['risk_level']}")
-        summ = workflow.get_summary(conn, user, s["id"])
-        if summ:
-            c1.caption(f"Executive summary · {summ['mode']}")
-            c1.text(summ["summary"])
-        c2.download_button("Download", workflow.get_report(conn, user, s["id"]),
-                           file_name=f"shieldflow-report-scan-{s['id']}.html", mime="text/html", key=f"r{s['id']}")
 
 
 def ai_badge() -> str:
@@ -639,13 +632,13 @@ def page_threats(user: dict) -> None:
 
 
 def page_tasks(user: dict) -> None:
-    hero("Tasks & Drafts", "Approved follow-up tasks and email drafts. ShieldFlow never sends email.")
+    hero("Tasks & Drafts", "Approved follow-up tasks and email drafts. Nothing is sent without approval.")
     items = workflow.list_tasks(conn, user)
     if user["role"] == "admin":
         if st.button("✉️ Draft renewal / trial-ending reminders (pending approval)"):
             out = draft_renewal_reminders(conn, user)
             st.success(f"{out['drafts']} draft(s) created in run #{out['run_id']}. Review them on the Approvals page. "
-                       "Nothing is sent - you copy and send them yourself.")
+                       "Nothing is sent without approval (" + outbox.mode_label() + ").")
     if not items:
         st.caption("No approved tasks or drafts yet.")
     for a in items:
@@ -654,7 +647,8 @@ def page_tasks(user: dict) -> None:
             st.text(f"#{a['id']} · {a['action_type']} · {a['hostname'] or '-'} · approved {a['decided_at']} (UTC)")
             st.text(a["description"])
             if a["action_type"] == "email_draft":
-                st.caption("Copy this and send it yourself from your own email. ShieldFlow does not send it.")
+                st.caption("Approved. See 📈 Reports & Analytics → Outbox for its delivery status ("
+                           + outbox.mode_label() + "). You can also copy it and send it yourself.")
                 st.code(f"To: {payload.get('to')}\nSubject: {payload.get('subject')}\n\n{payload.get('body')}",
                         language=None)
             elif payload.get("detail"):
@@ -1116,6 +1110,346 @@ def page_risks(user: dict) -> None:
             st.rerun()
 
 
+# ================================================================ Phase 5 pages
+P5_ERRORS = (compliance.ComplianceError, cloud.CloudError, incidents.IncidentError, analytics.ReportError,
+             ScheduleError, OutboxError)
+
+
+def owner_picker(user: dict, key: str, label: str = "Customer") -> int:
+    """Customers always work on their own data. Admins choose a customer (or their own admin data)."""
+    if user["role"] != "admin":
+        return user["id"]
+    custs = conn.execute("SELECT id, email FROM users WHERE role='customer' AND is_active=1 ORDER BY email").fetchall()
+    opts = [user["id"]] + [c["id"] for c in custs]
+    names = {user["id"]: f"Me (admin) - {user['email']}", **{c["id"]: c["email"] for c in custs}}
+    return st.selectbox(label, opts, format_func=lambda i: names[i], key=key)
+
+
+def md_safe(text: str) -> str:
+    """User text inside widget labels (which render Markdown): neutralise links, images and formatting."""
+    return re.sub(r"([\\`*_{}\[\]()#+!<>|~$])", r"\\\1", str(text or ""))
+
+
+STATUS_ICON = {"implemented": "✅", "in_progress": "🟡", "not_started": "⬜", "not_applicable": "➖"}
+EV_ICON = {"pass": "🟢", "partial": "🟡", "fail": "🔴", "none": "⚪"}
+
+
+def page_compliance(user: dict) -> None:
+    hero("Compliance Readiness (SOC 2 / ISO 27001)", "Self-assessment checklist with evidence notes and a readiness %.")
+    st.warning("⚠️ " + compliance.DISCLAIMER)
+    owner = owner_picker(user, "comp_owner")
+    fw = st.radio("Framework", list(compliance.FRAMEWORKS), horizontal=True, key="comp_fw",
+                  format_func=lambda k: {"soc2": "SOC 2", "iso27001": "ISO 27001"}[k])
+    data = compliance.checklist(conn, user, fw, owner)
+    c = st.columns(4)
+    c[0].metric("Readiness", f"{data['readiness_pct']}%")
+    c[1].metric("Implemented", f"{data['implemented']}/{data['applicable']}")
+    c[2].metric("In progress", data["in_progress"])
+    c[3].metric("Controls", data["total"])
+    st.progress(data["readiness_pct"] / 100)
+    st.caption(f"{data['name']}. Readiness = (implemented + half of in-progress) / controls that apply. Automatic evidence "
+               "comes from your ShieldFlow data and never marks a control implemented by itself.")
+    st.download_button("⬇️ Download checklist (CSV)", compliance.export_csv(conn, user, fw, owner),
+                       file_name=f"shieldflow-{fw}-readiness.csv", mime="text/csv", key="comp_csv")
+    for item in data["controls"]:
+        with st.expander(f"{STATUS_ICON[item['status']]} {item['reference']} · {item['title']}",
+                         expanded=st.session_state.get("ctl_open") == f"{fw}:{item['control_id']}"):
+            st.write(f"**What good looks like:** {item['what_good_looks_like']}")
+            for e in item["auto_evidence"]:
+                st.write(f"{EV_ICON[e['status']]} {e['label']}: {e['detail']}")
+            st.caption(item["auto_hint"])
+            with st.form(f"ctl_{fw}_{item['control_id']}"):
+                stv = st.selectbox("Status", compliance.STATUSES, index=compliance.STATUSES.index(item["status"]),
+                                   format_func=lambda s: compliance.STATUS_LABEL[s])
+                own = st.text_input("Owner (who is responsible)", value=item["owner"])
+                note = st.text_area("Evidence note (what proves it, where it is kept)", value=item["evidence_note"])
+                if st.form_submit_button("Save"):
+                    try:
+                        compliance.update_control(conn, user, fw, item["control_id"], status=stv, evidence_note=note,
+                                                  owner=own, owner_id=owner)
+                        st.session_state["ctl_open"] = f"{fw}:{item['control_id']}"   # keep it open after the rerun
+                        st.success("Saved.")
+                        st.rerun()
+                    except compliance.ComplianceError as exc:
+                        st.error(str(exc))
+
+
+def page_cloud(user: dict) -> None:
+    hero("Cloud Security", "Credential-free posture review and public storage checks.")
+    st.info("🔒 ShieldFlow never asks for cloud keys or passwords. " + cloud.COMING_SOON)
+    owner = owner_picker(user, "cloud_owner")
+    t1, t2, t3 = st.tabs(["Posture questionnaire", "Public storage check", "Cloud accounts"])
+    with t1:
+        latest = cloud.latest_assessment(conn, user, owner)
+        if latest:
+            c = st.columns(3)
+            c[0].metric("Posture score", f"{latest['score']}/100")
+            c[1].metric("Level", latest["level"])
+            c[2].metric("Gaps", len(latest["gaps"]))
+            st.caption(f"Last answered {latest['created_at'][:16]} (UTC) · self-reported answers"
+                       + (f" · provider: {latest['provider']}" if latest["provider"] else ""))
+            for g in latest["gaps"]:
+                st.markdown(f"{sev_badge(g['severity'])} **{g['area']}** - {escape(g['question'])}<br>"
+                            f"<small>➡️ {escape(g['recommendation'])}</small>", unsafe_allow_html=True)
+        else:
+            st.caption("Not answered yet. It takes about 3 minutes.")
+        prev = (latest or {}).get("answers", {})
+        with st.form("cloud_q"):
+            provider = st.text_input("Cloud provider(s) you use (just the name, e.g. AWS, Google Cloud, Azure)",
+                                     value=(latest or {}).get("provider") or "")
+            answers = {}
+            labels = {"yes": "Yes", "no": "No", "unsure": "Not sure", "na": "N/A"}
+            for qid, area, text, sev, _rec in cloud.QUESTIONS:
+                answers[qid] = st.radio(f"{area}: {text}", list(cloud.ANSWERS), horizontal=True,
+                                        index=list(cloud.ANSWERS).index(prev.get(qid, "unsure")),
+                                        format_func=lambda a: labels[a], key=f"cq_{qid}")
+            if st.form_submit_button("Save answers"):
+                try:
+                    res = cloud.save_assessment(conn, user, answers, provider=provider, owner_id=owner)
+                    st.success(f"Saved. Posture score {res['score']}/100 ({res['level']}).")
+                    st.rerun()
+                except (cloud.CloudError, RateLimitError) as exc:
+                    st.error(str(exc))
+    with t2:
+        st.write("Check whether a storage bucket/container **you own** can be listed by anyone on the internet. "
+                 "ShieldFlow sends one anonymous GET through its SSRF-safe fetcher. It never downloads, writes or "
+                 "deletes files and never guesses names.")
+        st.caption("Supported: AWS S3, Google Cloud Storage, Azure Blob, DigitalOcean Spaces, Cloudflare R2 (https:// only).")
+        if owner != user["id"]:
+            st.caption("Storage checks are recorded under the person who runs them; switch to 'Me' or ask the customer.")
+        else:
+            url = st.text_input("Storage URL", placeholder="https://my-bucket.s3.amazonaws.com/", key="cloud_url")
+            ok = st.checkbox(cloud.CHECK_TEXT, key="cloud_attest")
+            if st.button("🔎 Check storage URL", key="cloud_check"):
+                try:
+                    r = cloud.check_storage_url(conn, user, url, attested=ok)
+                    (st.error if r["severity"] == "critical" else st.success if r["result"] == "not_public" else st.info)(
+                        f"{r['provider']}: {r['result'].replace('_', ' ')} - {r['detail']}")
+                except (cloud.CloudError, RateLimitError) as exc:
+                    st.error(str(exc))
+        checks = cloud.list_storage_checks(conn, user, owner)
+        if checks:
+            st.dataframe(pd.DataFrame(checks)[["checked_at", "url", "provider", "result", "severity", "http_status"]],
+                         hide_index=True, width="stretch")
+    with t3:
+        st.info("🚧 **Coming soon:** connect AWS / Google Cloud / Azure with a read-only role for automatic checks. "
+                "Not available yet - nothing here is simulated.")
+
+
+def page_incidents(user: dict) -> None:
+    hero("Incident Management", "Create, assign and track incidents. Playbooks are guidance only.")
+    summ = incidents.summary(conn, user)
+    c = st.columns(4)
+    c[0].metric("Active incidents", summ["active"])
+    c[1].metric("Critical / high active", summ["active_by_severity"]["critical"] + summ["active_by_severity"]["high"])
+    c[2].metric("Resolved", summ["resolved"])
+    c[3].metric("Avg time to resolve", "-" if summ["mean_time_to_resolve_hours"] is None
+                else f"{summ['mean_time_to_resolve_hours']} h")
+    sugg = [a for a in workflow.list_approvals(conn, user, "pending") if a["action_type"] == "open_incident"]
+    if sugg:
+        st.warning(f"🚨 {len(sugg)} incident suggestion(s) from critical findings are waiting on the ✅ Approvals page. "
+                   "Nothing is opened until you approve.")
+    with st.expander("➕ New incident"):
+        owner = owner_picker(user, "inc_owner", "Customer the incident belongs to")
+        sites = [s for s in websites.list_websites(conn, user) if s["user_id"] == owner]
+        with st.form("new_incident"):
+            title = st.text_input("Title")
+            sev = st.selectbox("Severity", incidents.SEVERITIES, index=2)
+            pb = st.selectbox("Playbook (guidance)", list(incidents.PLAYBOOKS),
+                              format_func=lambda k: incidents.PLAYBOOKS[k]["name"])
+            site_opts = [None] + [s["id"] for s in sites]
+            site_names = {None: "-", **{s["id"]: s["hostname"] for s in sites}}
+            wid = st.selectbox("Website (optional)", site_opts, format_func=lambda i: site_names[i])
+            assignee = st.text_input("Assigned to (name or email)")
+            desc = st.text_area("What happened?")
+            if st.form_submit_button("Create incident"):
+                try:
+                    inc = incidents.create(conn, user, title, severity=sev, playbook=pb, website_id=wid,
+                                           assignee=assignee, description=desc, owner_user_id=owner)
+                    st.success(f"Incident #{inc['id']} created.")
+                    st.rerun()
+                except incidents.IncidentError as exc:
+                    st.error(str(exc))
+    filt = st.radio("Show", ["active", "all"] + incidents.STATUSES, horizontal=True, key="inc_filter",
+                    format_func=lambda s: s.capitalize())
+    items = incidents.list_incidents(conn, user, None if filt == "all" else filt)
+    st.download_button("⬇️ Incidents (CSV)", incidents.export_csv(conn, user), file_name="shieldflow-incidents.csv",
+                       mime="text/csv", key="inc_csv")
+    if not items:
+        st.caption("No incidents here.")
+    for i in items:
+        label = f"#{i['id']} · {i['severity'].upper()} · {i['status']} · {md_safe(i['title'])}"
+        with st.expander(label, expanded=st.session_state.get("inc_open") == i["id"]):
+            det = incidents.get(conn, user, i["id"])
+            st.markdown(f"{sev_badge(i['severity'])} **{escape(i['title'])}**", unsafe_allow_html=True)
+            meta = f"Website: {i['hostname'] or '-'} · Assigned: {i['assignee'] or 'nobody'} · Source: {i['source']}"
+            if user["role"] == "admin":
+                meta += f" · Customer: {i['customer_email']}"
+            st.caption(meta)
+            if det["description"]:
+                st.text(det["description"])
+            st.markdown(f"**Playbook: {det['playbook_steps']['name']}**")
+            st.caption(incidents.GUIDANCE_NOTE)
+            for n, step in enumerate(det["playbook_steps"]["steps"], 1):
+                st.write(f"{n}. {step}")
+            st.markdown("**Timeline (UTC)**")
+            for ev in det["timeline"]:
+                if ev["kind"] in ("status", "severity", "assign"):
+                    what = f"{ev['kind']}: {ev['from_value'] or '-'} → {ev['to_value']}"
+                else:
+                    what = ev["kind"]
+                note = f" - {ev['note']}" if ev["note"] else ""
+                st.text(f"{ev['ts'][:16].replace('T', ' ')} · {ev['actor']} · {what}{note}")
+            with st.form(f"inc_upd_{i['id']}"):
+                stv = st.selectbox("Status", incidents.STATUSES, index=incidents.STATUSES.index(i["status"]))
+                sv = st.selectbox("Severity", incidents.SEVERITIES, index=incidents.SEVERITIES.index(i["severity"]))
+                asg = st.text_input("Assigned to", value=i["assignee"] or "")
+                note = st.text_area("Add a note to the timeline")
+                if st.form_submit_button("Update"):
+                    try:
+                        incidents.update(conn, user, i["id"], status=stv, severity=sv, assignee=asg, note=note)
+                        st.session_state["inc_open"] = i["id"]   # keep it open after the rerun (label changes)
+                        st.success("Updated.")
+                        st.rerun()
+                    except incidents.IncidentError as exc:
+                        st.error(str(exc))
+
+
+def page_reports(user: dict) -> None:
+    hero("Security Reports & Analytics", "Trends, score history, PDF/CSV downloads and scheduled reports.")
+    owner = owner_picker(user, "rep_owner")
+    ov = analytics.overview(conn, user, owner)
+    c = st.columns(4)
+    c[0].metric("Average score", "-" if ov["avg_score"] is None else f"{ov['avg_score']}/100",
+                None if ov["score_change_30d"] is None else f"{ov['score_change_30d']:+d} vs 30 days")
+    c[1].metric(f"Open issues ({ov['overdue_vulns']} overdue)", sum(ov["open_vulns"].values()))
+    c[2].metric("Active incidents", ov["active_incidents"])
+    c[3].metric("SOC 2 readiness", f"{ov['soc2_readiness']}%")
+    t1, t2, t3, t4, t5 = st.tabs(["Trends", "Download PDF / CSV", "Scan reports", "Schedules", "Outbox"])
+    with t1:
+        period = st.radio("Group by", ["month", "week"], horizontal=True, key="rep_period")
+        tr = analytics.trends(conn, user, owner, period, 6 if period == "month" else 8)
+        df = pd.DataFrame(tr)
+        if df["avg_score"].notna().any():
+            st.markdown("**Average security score**")
+            st.bar_chart(df.set_index("period")[["avg_score"]].fillna(0), y_label="score (0-100)")
+        else:
+            st.caption("No completed scans in this period yet.")
+        st.dataframe(df.astype(object).where(df.notna(), "-").astype(str), hide_index=True, width="stretch")
+        hist = analytics.score_history(conn, user, owner)
+        if hist:
+            st.markdown("**Score history per website**")
+            hdf = pd.DataFrame(hist)
+            if hdf["day"].nunique() >= 2:
+                st.line_chart(hdf.pivot_table(index="day", columns="hostname", values="score", aggfunc="last"))
+            else:
+                st.caption("The history chart appears after scans on two different days. Latest scores:")
+            st.dataframe(hdf[["day", "hostname", "score", "risk_level"]].tail(20).astype(str), hide_index=True,
+                         width="stretch")
+        if user["role"] == "admin":
+            st.markdown("**Per-customer security scores**")
+            cs = analytics.customer_scores(conn, user)
+            if cs:
+                st.dataframe(pd.DataFrame(cs).fillna("-").astype(str), hide_index=True, width="stretch")
+            else:
+                st.caption("No customers yet.")
+    with t2:
+        kind = st.radio("PDF report", list(analytics.KINDS), horizontal=True, key="rep_kind",
+                        format_func=lambda k: {"executive": "Executive (plain language)",
+                                               "technical": "Technical (every issue + fix)"}[k])
+        if st.button("📄 Prepare PDF report", key="rep_make"):
+            try:
+                g = analytics.generate(conn, user, kind, "pdf", owner_id=owner)
+                st.session_state["rep_last"] = g["id"]
+                st.success(f"Report #{g['id']} ready ({g['size'] // 1024 + 1} KB). Download it below.")
+            except P5_ERRORS as exc:
+                st.error(str(exc))
+        ds = st.selectbox("CSV data", list(analytics.CSV_DATASETS) if user["role"] == "admin"
+                          else [d for d in analytics.CSV_DATASETS if d != "customer_scores"], key="rep_ds")
+        try:
+            st.download_button("⬇️ Download CSV", analytics.export_csv(conn, user, ds, owner),
+                               file_name=f"shieldflow-{ds}.csv", mime="text/csv", key="rep_csv")
+        except analytics.ReportError as exc:
+            st.error(str(exc))
+        gens = [g for g in analytics.list_generated(conn, user, owner) if g["format"] == "pdf"][:10]
+        if gens:
+            st.markdown("**Recent PDF reports**")
+        for g in gens:
+            r = analytics.get_generated(conn, user, g["id"])
+            cc = st.columns([3, 1])
+            cc[0].write(f"#{g['id']} · {g['title']} · {g['source']} · {g['created_at'][:16]} (UTC)")
+            cc[1].download_button("Download", bytes(r["content"]), file_name=analytics.filename(r),
+                                  mime="application/pdf", key=f"gen{g['id']}")
+    with t3:
+        scans = [s for s in workflow.list_scans(conn, user) if s["status"] == "completed"]
+        if not scans:
+            st.info("No completed scans yet.")
+        for s in scans[:50]:
+            c1, c2 = st.columns([3, 1])
+            c1.write(f"#{s['id']} · {s['hostname']} · {s['started_at']} (UTC) · score {s['score']} · {s['risk_level']}")
+            summ = workflow.get_summary(conn, user, s["id"])
+            if summ:
+                c1.caption(f"Executive summary · {summ['mode']}")
+                c1.text(summ["summary"])
+            c2.download_button("Download", workflow.get_report(conn, user, s["id"]),
+                               file_name=f"shieldflow-report-scan-{s['id']}.html", mime="text/html", key=f"r{s['id']}")
+    with t4:
+        st.caption("The Reporting Agent builds the PDF on schedule; delivering it always needs your approval "
+                   "(✅ Approvals). " + outbox.mode_label() + ".")
+        with st.form("new_sched"):
+            sk = st.selectbox("Report", list(analytics.KINDS))
+            owner_row = auth.get_user(conn, owner) or user
+            freq_opts = (["monthly", "weekly"] if owner_row["role"] == "admin"
+                         else [f for f in ("monthly", "weekly") if f in plans.limits_for(conn, owner_row)["report_frequencies"]])
+            sf = st.selectbox("How often", freq_opts)
+            if user["role"] == "admin":
+                to = st.text_input("Send to (email)", value="")
+            else:
+                st.text(f"Send to: {user['email']} (your account email)")
+                to = user["email"]
+            if st.form_submit_button("Create schedule"):
+                try:
+                    create_schedule(conn, user, kind=sk, frequency=sf, recipient_email=to or None, owner_id=owner)
+                    st.success("Schedule created. The first report is prepared on the next scheduler check "
+                               "(or press 'Run now').")
+                    st.rerun()
+                except (ScheduleError, analytics.ReportError, RateLimitError) as exc:
+                    st.error(str(exc))
+        for s in list_schedules(conn, user):
+            with st.container(border=True):
+                st.text(f"#{s['id']} · {s['frequency']} {s['kind']} → {s['recipient_email']} · "
+                        f"{'active' if s['active'] else 'paused'} · next {s['next_run_at'][:16]} (UTC)")
+                if user["role"] == "admin":
+                    st.caption(f"Customer: {s['owner_email']}")
+                b = st.columns(3)
+                if b[0].button("▶️ Run now", key=f"srun{s['id']}"):
+                    try:
+                        res = run_now(conn, user, s["id"])
+                        st.success(f"Report #{res['report_id']} built. " + ("Delivery is waiting on the Approvals page."
+                                   if res["delivery_proposed"] else "A delivery is already waiting for approval."))
+                    except (ScheduleError, RateLimitError) as exc:
+                        st.error(str(exc))
+                if b[1].button("⏸️ Pause" if s["active"] else "▶️ Resume", key=f"stog{s['id']}"):
+                    try:
+                        set_active(conn, user, s["id"], not s["active"])
+                        st.rerun()
+                    except (ScheduleError, RateLimitError) as exc:
+                        st.error(str(exc))
+                if b[2].button("🗑️ Delete", key=f"sdel{s['id']}"):
+                    delete_schedule(conn, user, s["id"])
+                    st.rerun()
+    with t5:
+        (st.warning if outbox.sending_enabled() else st.info)("📮 " + outbox.mode_label() + ".")
+        ob = outbox.list_outbox(conn, user)
+        if not ob:
+            st.caption("Outbox is empty. Approved email drafts and report deliveries appear here.")
+        for o in ob[:50]:
+            with st.container(border=True):
+                st.text(f"#{o['id']} · {o['status'].upper()} · to {o['to_email']} · {o['created_at'][:16]} (UTC)")
+                st.caption(o["detail"] or "")
+                st.code(f"Subject: {o['subject']}\n\n{o['body']}", language=None)
+
+
 def page_modules(_user: dict) -> None:
     hero("All 10 Modules", "Honest status: only what is marked Working actually works today.")
     cols = st.columns(2)
@@ -1141,7 +1475,7 @@ if not user:
 
 with st.sidebar:
     st.markdown(f"## 🛡️ {APP_NAME}")
-    st.caption(f"v{__version__} · Phase 4 · CAD · {ai_badge()}")
+    st.caption(f"v{__version__} · Phase 5 · CAD · {ai_badge()}")
     st.write(f"**{user['email']}**  \nRole: `{user['role']}`")
     _sub = billing.get_subscription(conn, user) if user["role"] != "admin" else None
     if _sub:
@@ -1157,8 +1491,9 @@ with st.sidebar:
                   "🔍 Scans & Findings": page_scan, "📧 Email Security": page_email,
                   "🛠️ Vulnerabilities": page_vulns, "⚖️ Risk Register": page_risks,
                   "🛰️ Threat Intelligence": page_threats, "💬 Security Assistant": page_assistant,
-                  "✅ Approvals": page_approvals, "📝 Tasks & Drafts": page_tasks, "📄 Reports": page_reports,
-                  "🤖 AI Agents": page_agents})
+                  "📋 Compliance": page_compliance, "☁️ Cloud Security": page_cloud,
+                  "🚨 Incidents": page_incidents, "📈 Reports & Analytics": page_reports,
+                  "✅ Approvals": page_approvals, "📝 Tasks & Drafts": page_tasks, "🤖 AI Agents": page_agents})
     if user["role"] == "admin":
         pages.update({"👥 Customers": page_customers, "📜 Audit Log": page_audit})
     pages["🧩 All 10 Modules"] = page_modules
@@ -1187,17 +1522,18 @@ if st.session_state.pop("set_cookie", None):
     _cookie_script(st.session_state["auth"]["token"], settings.session_hours * 3600)
 
 LIVE_PAGES = {"website": page_scan, "email": page_email, "vuln_mgmt": page_vulns, "risk": page_risks,
-              "chatbot": page_assistant, "threat_intel": page_threats}
-if open_module != "—":
-    mod = next(m for m in MODULES if m["name"] == open_module)
-    if mod["status"] == LIVE:
-        LIVE_PAGES[mod["key"]](user)
+              "chatbot": page_assistant, "threat_intel": page_threats, "compliance": page_compliance,
+              "cloud": page_cloud, "incidents": page_incidents, "reports": page_reports}
+try:
+    if open_module != "—":
+        mod = next(m for m in MODULES if m["name"] == open_module)
+        if mod["status"] == LIVE and mod["key"] in LIVE_PAGES:
+            LIVE_PAGES[mod["key"]](user)
+        else:
+            page_coming_soon(mod)
     else:
-        page_coming_soon(mod)
-else:
-    try:
         pages[choice](user)
-    except (billing.BillingError, accounts.AccountError, payments.PaymentError, workflow.WorkflowError,
-            RateLimitError) as exc:
-        st.error(str(exc))
+except (billing.BillingError, accounts.AccountError, payments.PaymentError, workflow.WorkflowError,
+        RateLimitError) + P5_ERRORS as exc:
+    st.error(str(exc))
 conn.close()

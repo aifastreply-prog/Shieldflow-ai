@@ -141,8 +141,9 @@ class SecurityMonitoringAgent(Agent):
     name = "Security Monitoring Agent"
     role = "Scores the site and decides which issues need a human decision. Proposes fix plans and risks."
     inputs = ("findings", "threat matches")
-    outputs = ("score and risk level", "fix-plan and risk proposals (pending approval)")
-    permitted_actions = frozenset({"compute_score", "propose:remediation_plan", "propose:add_risk"})
+    outputs = ("score and risk level", "fix-plan, risk and incident proposals (pending approval)")
+    permitted_actions = frozenset({"compute_score", "propose:remediation_plan", "propose:add_risk",
+                                   "propose:open_incident"})
 
     def decide(self, bus: WorkflowBus, findings: list, page, threat: dict) -> dict:
         bus.require(self, "compute_score")
@@ -173,14 +174,41 @@ class SecurityMonitoringAgent(Agent):
                                         insert=lambda d, p: bus.propose(self, "add_risk", d, payload=p))
         return plans, risks
 
+    def propose_incidents(self, bus: WorkflowBus, website_id: int, hostname: str) -> int:
+        """Phase 5: a CRITICAL finding becomes an incident SUGGESTION (pending approval). Nothing is opened
+        until a person approves; duplicates (open incident or pending suggestion) are skipped."""
+        from ..incidents import CHECK_PLAYBOOK, OPEN_STATUSES
+        crit = bus.conn.execute("SELECT id, check_id, title, recommendation FROM findings WHERE scan_id=? AND passed=0 "
+                                "AND severity='critical'", (bus.scan_id,)).fetchall()
+        n = 0
+        for fr in crit:
+            key = f"finding:{website_id}:{fr['check_id']}"
+            if bus.conn.execute("SELECT 1 FROM incidents WHERE user_id=? AND dedup_key=? AND status IN (?,?,?)",
+                                (bus.owner_id, key, *OPEN_STATUSES)).fetchone():
+                continue
+            if bus.conn.execute("SELECT 1 FROM approvals WHERE user_id=? AND action_type='open_incident' AND status='pending' "
+                                "AND json_extract(payload,'$.dedup_key')=?", (bus.owner_id, key)).fetchone():
+                continue
+            bus.propose(self, "open_incident",
+                        f"[CRITICAL] Open an incident for {hostname}: {fr['title']}",
+                        payload={"title": f"{fr['title']} on {hostname}", "severity": "critical",
+                                 "description": f"Suggested by the Security Monitoring Agent from a passive scan. "
+                                                f"Recommended fix: {fr['recommendation']}",
+                                 "playbook": CHECK_PLAYBOOK.get(fr["check_id"], "website_security"),
+                                 "category": "Technical", "dedup_key": key},
+                        finding_id=fr["id"], website_id=website_id)
+            n += 1
+        return n
+
 
 class BusinessAutomationAgent(Agent):
     name = "Business Automation Agent"
-    role = ("Suggests next steps (follow-up tasks, re-scan schedules, email drafts). Everything it produces is a "
-            "pending approval. It never sends email or messages.")
-    inputs = ("risk decision", "website settings")
-    outputs = ("follow-up task / schedule / email-draft proposals (pending approval)",)
-    permitted_actions = frozenset({"propose:follow_up_task", "propose:enable_schedule", "propose:email_draft"})
+    role = ("Suggests next steps (follow-up tasks, re-scan schedules, renewal/trial email drafts, scheduled report "
+            "delivery). Everything it produces is a pending approval. It never sends anything by itself.")
+    inputs = ("risk decision", "website settings", "renewal dates", "report schedules")
+    outputs = ("follow-up task / schedule / email-draft / report-delivery proposals (pending approval)",)
+    permitted_actions = frozenset({"propose:follow_up_task", "propose:enable_schedule", "propose:email_draft",
+                                   "propose:deliver_report"})
 
     SCHEMA = {"type": "object", "additionalProperties": False, "required": ["proposals"], "properties": {
         "proposals": {"type": "array", "maxItems": 3, "items": {
@@ -226,9 +254,10 @@ class BusinessAutomationAgent(Agent):
 
 class ReportingAgent(Agent):
     name = "Reporting Agent"
-    role = "Writes the HTML report and a plain-English executive summary (AI or rule-based, always labelled)."
-    inputs = ("scan, findings, threat matches",)
-    outputs = ("HTML report", "executive summary")
+    role = ("Writes the HTML scan report and a plain-English executive summary (AI or rule-based, always labelled), "
+            "and builds scheduled weekly/monthly PDF reports.")
+    inputs = ("scan, findings, threat matches", "report schedules")
+    outputs = ("HTML report", "executive summary", "scheduled PDF reports")
     permitted_actions = frozenset({"write_report"})
 
     SCHEMA = {"type": "object", "additionalProperties": False, "required": ["summary", "top_actions"], "properties": {

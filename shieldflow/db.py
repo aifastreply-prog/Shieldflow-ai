@@ -406,6 +406,117 @@ CREATE INDEX IF NOT EXISTS idx_email_checks_site ON email_checks(website_id);
 CREATE INDEX IF NOT EXISTS idx_scans_user ON scans(user_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_findings_scan ON findings(scan_id);
 CREATE INDEX IF NOT EXISTS idx_approvals_user ON approvals(user_id, status);
+
+-- ---------------- Phase 5 ----------------
+CREATE TABLE IF NOT EXISTS compliance_controls (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    framework TEXT NOT NULL,                             -- soc2 / iso27001
+    control_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'not_started',          -- not_started / in_progress / implemented / not_applicable
+    evidence_note TEXT,
+    owner TEXT,
+    updated_by INTEGER REFERENCES users(id),
+    updated_at TEXT NOT NULL,
+    UNIQUE(user_id, framework, control_id)
+);
+
+CREATE TABLE IF NOT EXISTS cloud_assessments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    provider TEXT,                                       -- what the customer says they use (free text label)
+    answers TEXT NOT NULL,                               -- JSON {question_id: yes/no/unsure/na}
+    score INTEGER,
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cloud_storage_checks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    url TEXT NOT NULL,
+    provider TEXT,
+    attestation_text TEXT NOT NULL,
+    result TEXT NOT NULL,                                -- public_listing / public_object / not_public / not_found / error
+    severity TEXT NOT NULL,
+    http_status INTEGER,
+    detail TEXT,
+    checked_by INTEGER REFERENCES users(id),
+    checked_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS incidents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),       -- customer who owns it
+    website_id INTEGER REFERENCES websites(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    severity TEXT NOT NULL,                              -- low / medium / high / critical
+    status TEXT NOT NULL DEFAULT 'open',                 -- open / investigating / contained / resolved / closed
+    category TEXT,
+    playbook TEXT,
+    assignee TEXT,
+    source TEXT NOT NULL DEFAULT 'manual',               -- manual / suggested (approved agent proposal)
+    finding_id INTEGER,
+    dedup_key TEXT,
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    resolved_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS incident_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+    ts TEXT NOT NULL,
+    actor TEXT,
+    kind TEXT NOT NULL,                                  -- created / status / assign / severity / note
+    from_value TEXT, to_value TEXT, note TEXT
+);
+
+CREATE TABLE IF NOT EXISTS generated_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),       -- whose data (admin reports: the admin)
+    kind TEXT NOT NULL,                                  -- executive / technical
+    format TEXT NOT NULL,                                -- pdf / csv
+    title TEXT NOT NULL,
+    content BLOB NOT NULL,
+    source TEXT NOT NULL DEFAULT 'manual',               -- manual / scheduled
+    schedule_id INTEGER,
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS report_schedules (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    kind TEXT NOT NULL,                                  -- executive / technical
+    frequency TEXT NOT NULL,                             -- weekly / monthly
+    recipient_email TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    next_run_at TEXT NOT NULL,
+    last_run_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),       -- owner of the approval that produced it
+    approval_id INTEGER UNIQUE REFERENCES approvals(id),
+    to_email TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    report_id INTEGER REFERENCES generated_reports(id),
+    status TEXT NOT NULL,                                -- simulated / sent / failed
+    detail TEXT,
+    approved_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_incidents_user ON incidents(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_incident_events ON incident_events(incident_id);
+CREATE INDEX IF NOT EXISTS idx_compliance_user ON compliance_controls(user_id, framework);
+CREATE INDEX IF NOT EXISTS idx_reports_user ON generated_reports(user_id);
 """
 
 PLANS = [

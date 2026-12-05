@@ -100,6 +100,9 @@ def start_background(get_conn: Callable[[], sqlite3.Connection], settings: Setti
                         last_run["results"] = run_due_scans(c, settings)
                         from .billing import run_lifecycle   # advance SIMULATED subscriptions (trials, renewals)
                         last_run["billing"] = run_lifecycle(c)
+                        from .agents.reporting import run_daily_automation, run_due_reports   # Phase 5
+                        last_run["reports"] = run_due_reports(c)
+                        last_run["automation"] = run_daily_automation(c)
                         last_run["error"] = None
                     finally:
                         c.close()
